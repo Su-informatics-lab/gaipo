@@ -101,12 +101,10 @@ def _mogonet_cfg(cfg: dict) -> dict:
     """Same keys and defaults as graph_ai.graph_ai_model()."""
     m = cfg.get("model_mogonet", {}) or {}
     epochs, lr = m.get("epochs", {}) or {}, m.get("lr", {}) or {}
-    device = str(m.get("device", "cpu")).lower()
-    if device == "cuda" and not gai.torch.cuda.is_available():
-        device = "cpu"
+    device = gai._device_from_cfg(m)
     return {
         "edges_per_node": int(m.get("edges_per_node", 5)),
-        "dim_he_list": tuple(m.get("gcn_hidden", [400, 400, 200])),
+        "dim_he_list": gai._gcn_hidden(m),
         "num_epoch_pretrain": int(epochs.get("pretrain", 50)),
         "num_epoch": int(epochs.get("train", 400)),
         "lr_e_pretrain": float(lr.get("enc_pretrain", 1e-3)),

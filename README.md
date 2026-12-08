@@ -563,6 +563,22 @@ For valid evaluation, GAIPO should fit all data-dependent transformations using 
 
 Record the configuration, software versions, random seeds, cohort manifest, and source-data release used for each experiment.
 
+Three seeds in `config/pipeline_config.yaml` control the random parts of a run:
+
+| Setting | Controls | Steps to rerun after a change |
+|---|---|---|
+| `processor.labels.<type>.seed` | the train/test split (feature selection uses all patients and does not change) | `data_process`, `graph_construct`, `graph_ai_model`, `post_analysis` |
+| `model_mogonet.seed` | weight initialization and dropout of the model trained by `graph_ai_model` (default 1234; saved in `metrics.json`) | `graph_ai_model`, `post_analysis` |
+| `benchmark.seed` | the cross-validation folds and the initialization of MOGONET and Random Forest in the benchmark | `benchmark` (and `post_analysis` when `feature_selection.evaluate_on` is `cv`) |
+
+`model_mogonet.device` is `cpu`, `cuda` (or `gpu`, an NVIDIA GPU) or `mps` (Apple GPU), in any case.
+A GPU that is not available, or that cannot run the sparse graph operations of the model, falls
+back to `cpu` with a message; the device used is saved in `metrics.json`. Results can differ
+slightly between devices, so keep one device for the runs you compare. The model settings
+(`gcn_hidden`, `epochs`, `lr`, `edges_per_node`) are shared by `graph_ai_model` and `benchmark`:
+compare settings on the cross-validation benchmark, not on the held-out test split, and rerun
+`graph_ai_model`, `post_analysis` and `benchmark` after a change.
+
 ## Troubleshooting
 
 - **A downstream stage cannot find its inputs:** run the required upstream stages or verify the configured artifact paths.
