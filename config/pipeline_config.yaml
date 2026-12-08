@@ -113,7 +113,8 @@ processor:
     Glioma:
       # Labels from the ontology layer: each patient's diagnosis is resolved to an NCIt concept
       # (source columns in the order of config/ontology/element_map.yaml: CANCER_TYPE_DETAILED,
-      # then ONCOTREE_CODE, then CANCER_TYPE), and the tumor grade of that concept is the class.
+      # then WHO_CNS_DIAGNOSIS, then ONCOTREE_CODE, then CANCER_TYPE), and the tumor grade of that
+      # concept is the class.
       # Patients whose diagnosis is unresolved or whose concept has no grade are left out.
       source: ontology
       column: gdc_tumor_grade

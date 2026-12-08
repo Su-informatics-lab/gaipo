@@ -368,22 +368,27 @@ def _ontology_case_annotations(clin_pat: pd.DataFrame, clin_sam: pd.DataFrame,
     layer = OntologyLayer(folder(oc.get("dir") or "config/ontology"),
                           folder(oc.get("schemas_dir") or "src/gdcdictionary/schemas"))
     ann = layer.annotate_cases(clin_pat, clin_sam, patient_id_col="patientId")
-    ann["skipped_source_values"] = ann["subject_id"].map(_skipped_source_values(layer, clin_pat, clin_sam, ann))
-    return ann
+    return ann.join(_source_evidence(layer, clin_pat, clin_sam, ann), on="subject_id")
 
 
-def _skipped_source_values(layer, clin_pat: pd.DataFrame, clin_sam: pd.DataFrame, ann: pd.DataFrame) -> Dict[str, str]:
-    """Per patient, the diagnosis values that have no curated mapping in the columns tried before
-    the one that gave the concept (all such columns for an unresolved patient), as
-    "COLUMN=value; ...". A concept taken from a coarser column after such a value deserves a look:
-    the coarser code may not describe the same tumor (e.g. an unmapped detailed label next to a
-    general OncoTree code)."""
+def _source_evidence(layer, clin_pat: pd.DataFrame, clin_sam: pd.DataFrame, ann: pd.DataFrame) -> pd.DataFrame:
+    """What every diagnosis column says about a patient, beside the one that gave the concept:
+      skipped_source_values  values without a curated mapping in the columns tried before the one
+                             that gave the concept (all such columns for an unresolved patient),
+                             as "COLUMN=value; ...". A concept taken from a coarser column after
+                             such a value deserves a look.
+      source_grades          the grade each filled column implies when resolved by itself, as
+                             "COLUMN=Low Grade; COLUMN=no grade; COLUMN=unmapped; ..."
+      grade_conflict         True when two columns imply different grades (e.g. the detailed type
+                             says low grade and the WHO diagnosis high grade)."""
     from .ontology import sample_subject_ids
     tables = {"patients": clin_pat.assign(__subject_id=clin_pat["patientId"].astype(str)),
               "samples": clin_sam.assign(__subject_id=sample_subject_ids(clin_sam))}
     won = dict(zip(ann["subject_id"], ann["disease_source"]))
-    out: Dict[str, List[str]] = {sid: [] for sid in won}
+    skipped: Dict[str, List[str]] = {sid: [] for sid in won}
+    grades: Dict[str, List[Tuple[str, str]]] = {sid: [] for sid in won}
     reached = set()
+    grade_of: Dict[Tuple[str, str], str] = {}
     for src in layer.elements["disease"]["sources"]:
         df = tables.get(src.get("table"))
         if df is None or src.get("column") not in df.columns:
@@ -392,13 +397,26 @@ def _skipped_source_values(layer, clin_pat: pd.DataFrame, clin_sam: pd.DataFrame
         per_subject = (df[["__subject_id", src["column"]]].dropna()
                        .groupby("__subject_id")[src["column"]].agg(lambda v: v.mode().iat[0]))
         for sid, raw in per_subject.items():
-            if sid not in out or sid in reached:
+            if sid not in won:
+                continue
+            k = (src["system"], str(raw))
+            if k not in grade_of:
+                res = layer.resolve(src["system"], raw)
+                g = layer.related(res.concept_id, "has_grade") if res.ok else None
+                grade_of[k] = ("unmapped" if not res.ok else
+                               (layer.gdc_value(g[0], "diagnosis", "tumor_grade") or g[1]) if g else "no grade")
+            grades[sid].append((src["column"], grade_of[k]))
+            if sid in reached:
                 continue
             if won.get(sid) == key:
                 reached.add(sid)
-            elif not layer.resolve(src["system"], raw).ok:
-                out[sid].append(f'{src["column"]}={raw}')
-    return {sid: "; ".join(v) for sid, v in out.items()}
+            elif grade_of[k] == "unmapped":
+                skipped[sid].append(f'{src["column"]}={raw}')
+    out = pd.DataFrame(index=pd.Index(list(won), name="subject_id"))
+    out["skipped_source_values"] = ["; ".join(skipped[sid]) for sid in out.index]
+    out["source_grades"] = ["; ".join(f"{c}={g}" for c, g in grades[sid]) for sid in out.index]
+    out["grade_conflict"] = [len({g for _, g in grades[sid]} - {"unmapped", "no grade"}) > 1 for sid in out.index]
+    return out
 
 def _slug(s: str) -> str:
     return str(s).replace(" ", "_")
@@ -760,8 +778,8 @@ def _ontology_cfg(cfg: dict, lc: dict) -> dict:
 
 
 PROVENANCE_COLUMNS = ["disease_concept_id", "disease_concept_label", "disease_predicate", "disease_source",
-                      "disease_source_value", "skipped_source_values", "grade_concept_id", "grade_concept_label",
-                      "gdc_tumor_grade"]
+                      "disease_source_value", "skipped_source_values", "source_grades", "grade_conflict",
+                      "grade_concept_id", "grade_concept_label", "gdc_tumor_grade"]
 
 
 def _write_label_provenance(path: Path, y_tr: pd.Series, y_te: pd.Series) -> None:
@@ -790,6 +808,11 @@ def _write_label_provenance(path: Path, y_tr: pd.Series, y_te: pd.Series) -> Non
               "specific value has no curated mapping (column skipped_source_values): "
               + "; ".join(f"{k} ({n})" for k, n in top.items()) + (" ..." if len(top) < after_unmapped[
                   "skipped_source_values"].nunique() else ""))
+    conflict = out[out["grade_conflict"].fillna(False).astype(bool)]
+    if len(conflict):
+        print(f"[processor] {len(conflict)} modeled patients have diagnosis columns that imply different grades "
+              "(column grade_conflict; the label follows the first column that resolves): "
+              + "; ".join(f"{k} ({n})" for k, n in conflict["source_grades"].value_counts().head(4).items()))
 
 
 def data_process():

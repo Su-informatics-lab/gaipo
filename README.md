@@ -270,7 +270,9 @@ data model instead of one source column:
 ```
 
 For every patient, the diagnosis columns are tried in the order of `config/ontology/element_map.yaml`
-(for PBTA: `CANCER_TYPE_DETAILED`, then `ONCOTREE_CODE`, then `CANCER_TYPE`). An empty value or a
+(for PBTA: `CANCER_TYPE_DETAILED`, then `WHO_CNS_DIAGNOSIS`, then `ONCOTREE_CODE`, then
+`CANCER_TYPE`; fields that repeat one of these, such as `MOLECULAR_SUBTYPE` and `CANCER_GROUP`, and
+the free-text pathology diagnosis are not read). An empty value or a
 value without a curated mapping is skipped, and a patient with several samples is represented by
 the most frequent value of the column. The first value that resolves gives the NCIt concept, and
 the concept gives the grade (`has_grade` in `config/ontology/concept_relations.tsv`, inherited by
@@ -283,6 +285,16 @@ the source column and value, the NCIt concept, the match predicate and the grade
 that gave the concept (e.g. `CANCER_TYPE_DETAILED=Inflammatory lesion` for a patient whose concept
 came from `ONCOTREE_CODE`). The log counts these patients: review them, and add a mapping for the
 value to `config/ontology/source_terms.sssom.tsv` where the coarser code does not describe the tumor.
+`source_grades` gives the grade every filled diagnosis column implies when it is resolved by itself
+(e.g. `CANCER_TYPE_DETAILED=Low Grade; WHO_CNS_DIAGNOSIS=High Grade; ...`), and `grade_conflict`
+is true when two columns imply different grades. The label still follows the first column that
+resolves; the log counts the conflicts so they can be reported or reviewed.
+
+A WHO diagnosis is written as "family, type" (e.g. "Low-Grade Glioma, Pilocytic astrocytoma"). It
+maps to the concept of the type when that concept lies under the family's grade concept (Pilocytic
+Astrocytoma under Low Grade Glioma), and otherwise to the family's grade concept as a broad match
+(e.g. "High-Grade Glioma, Pleomorphic xanthoastrocytoma" to Malignant Glioma, because the type can
+be grade 2 or 3), so a stated grade group is never lost.
 
 The labels apply to every study of a cancer type. If two studies of one type use different values (as PBTA and CPTAC do), process one study at a time by commenting out the other study ID in step 3. To model only the classes in the map (e.g. low- vs high-grade glioma when the extract also holds other tumor types or blank values), add `drop_unmapped: true` under the cancer type: samples whose value is missing or not in the map are then left out, and the processor prints how many per value.
 

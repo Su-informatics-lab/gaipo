@@ -14,6 +14,8 @@ elements:
     sources:                     # first column that resolves wins (per subject); most specific first
       - {table: patients, column: ICD_O_3_SITE,          system: ICDO3M}   # holds morphology such as "8960/3" in TARGET WT
       - {table: samples,  column: CANCER_TYPE_DETAILED,  system: TEXT}     # e.g. "Pilocytic astrocytoma" (PBTA)
+      - {table: samples,  column: WHO_CNS_DIAGNOSIS,     system: TEXT}     # PBTA: WHO CNS family and type, e.g. "Low-Grade Glioma, Pilocytic astrocytoma";
+                                                                           #   assigned independently of the detailed type
       - {table: samples,  column: ONCOTREE_CODE,         system: ONCOTREE} # often coarser, e.g. LGGNOS
       - {table: samples,  column: CANCER_TYPE,           system: TEXT}
       - {table: patients, column: CANCER_TYPE_DETAILED,  system: TEXT}
