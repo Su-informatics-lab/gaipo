@@ -170,8 +170,6 @@ post_analysis:
     edges_per_node: 5
     out_dir: data/analysis/feature_selection
 
-  evaluate_on: cv
-
   # Ward clustering of the trained model's latent features (GCN embeddings); with two clusters,
   # lower median OS months = High-risk; KM curves of the clusters
   clustering:
