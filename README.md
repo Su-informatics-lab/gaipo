@@ -257,6 +257,33 @@ Optional `class_names` (e.g. `class_names: {0: Low-grade, 1: High-grade}`) names
 cohort table and the KM plots; without it, names come from the map (the single value of a class, or
 Low-grade / High-grade when every value of the class says so).
 
+**Labels from the ontology layer.** With `source: ontology` the class is a value that the ontology
+layer derives from each patient's diagnosis, so the labels follow the same standardization as the
+data model instead of one source column:
+
+```yaml
+    Glioma:
+      source: ontology
+      column: gdc_tumor_grade            # default; any column of the ontology annotation
+      map: {"Low Grade": 0, "High Grade": 1}
+      drop_unmapped: true                # leave out patients without a grade
+```
+
+For every patient, the diagnosis columns are tried in the order of `config/ontology/element_map.yaml`
+(for PBTA: `CANCER_TYPE_DETAILED`, then `ONCOTREE_CODE`, then `CANCER_TYPE`). An empty value or a
+value without a curated mapping is skipped, and a patient with several samples is represented by
+the most frequent value of the column. The first value that resolves gives the NCIt concept, and
+the concept gives the grade (`has_grade` in `config/ontology/concept_relations.tsv`, inherited by
+subtypes: e.g. Pilocytic Astrocytoma is Low Grade, Diffuse Midline Glioma, H3 K27-Altered is High
+Grade). Patients whose diagnosis does not resolve, or whose concept has no grade (e.g.
+Medulloblastoma, Oligodendroglioma), are left out and counted in the log. `data_process` writes
+`labels_provenance.tsv` next to the labels: one row per modeled patient with the label, the split,
+the source column and value, the NCIt concept, the match predicate and the grade. Its column
+`skipped_source_values` lists values without a curated mapping in the columns tried before the one
+that gave the concept (e.g. `CANCER_TYPE_DETAILED=Inflammatory lesion` for a patient whose concept
+came from `ONCOTREE_CODE`). The log counts these patients: review them, and add a mapping for the
+value to `config/ontology/source_terms.sssom.tsv` where the coarser code does not describe the tumor.
+
 The labels apply to every study of a cancer type. If two studies of one type use different values (as PBTA and CPTAC do), process one study at a time by commenting out the other study ID in step 3. To model only the classes in the map (e.g. low- vs high-grade glioma when the extract also holds other tumor types or blank values), add `drop_unmapped: true` under the cancer type: samples whose value is missing or not in the map are then left out, and the processor prints how many per value.
 
 **6. Run and check.**

@@ -111,13 +111,21 @@ processor:
       test_size: 0.2
       seed: 42
     Glioma:
-      source: samples
-      column: CANCER_TYPE
-      map:
-        "Low-grade glioma/astrocytoma (WHO grade I/II)": 0
-        "High-grade glioma/astrocytoma (WHO grade III/IV)": 1
+      # Labels from the ontology layer: each patient's diagnosis is resolved to an NCIt concept
+      # (source columns in the order of config/ontology/element_map.yaml: CANCER_TYPE_DETAILED,
+      # then ONCOTREE_CODE, then CANCER_TYPE), and the tumor grade of that concept is the class.
+      # Patients whose diagnosis is unresolved or whose concept has no grade are left out.
+      source: ontology
+      column: gdc_tumor_grade
+      map: {"Low Grade": 0, "High Grade": 1}
       drop_unmapped: true
       class_names: {0: Low-grade, 1: High-grade}
+      # Labels read from one sample attribute instead (the earlier 582-patient cohort):
+      #   source: samples
+      #   column: CANCER_TYPE
+      #   map:
+      #     "Low-grade glioma/astrocytoma (WHO grade I/II)": 0
+      #     "High-grade glioma/astrocytoma (WHO grade III/IV)": 1
       omics_files:
         mrna: pbta_all_rna_seq_v2_mrna.tsv
         linear_cna: pbta_all_linear_CNA.tsv

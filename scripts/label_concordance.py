@@ -222,7 +222,9 @@ def main() -> None:
           f"Cohort concept set: `{group}` ({len(cohort)} NCIt concepts).", ""]
 
     # ---- level 1: concept grade vs the grade implied by a coarser source field
-    scol = args.source_column or lc.get("column") or "CANCER_TYPE"
+    # the coarser source field to compare with: the label column, unless the labels themselves come
+    # from the ontology layer (processor.labels.<type>.source: ontology)
+    scol = args.source_column or (None if lc.get("source") == "ontology" else lc.get("column")) or "CANCER_TYPE"
     sfile = study_dir / "clinical_samples.csv"
     a["source_field_grade"] = NOT_DETERMINED
     if sfile.exists():

@@ -270,20 +270,41 @@ def _build_binary_labels_general(
     label_map_override: Optional[Dict[str, int]] = None,
     collapse_to_patient: bool = True,
     drop_unmapped: bool = False,
+    ontology_cfg: Optional[dict] = None,
 ) -> Tuple[pd.Series, Dict[int, str]]:
     """
-    Binary labels from one clinical column. With a label map, every value must be in the map,
-    unless drop_unmapped=True: then samples (or patients) whose value is missing or not in the map
-    are left out and counted in LABELS_LEFT_OUT.
+    Binary labels from one clinical column (label_source patients or samples) or from a value the
+    ontology layer derives from each patient's diagnosis concept (label_source ontology; label_column
+    is then a column of OntologyLayer.annotate_cases, by default gdc_tumor_grade). With a label
+    map, every value must be in the map, unless drop_unmapped=True: then samples (or patients)
+    whose value is missing or not in the map are left out and counted in LABELS_LEFT_OUT.
+    With label_source ontology, the annotation of every patient is kept in LABEL_PROVENANCE.
     """
     LABELS_LEFT_OUT.clear()
-    if label_source not in {"patients", "samples"}:
-        raise ValueError("label_source must be 'patients' or 'samples'")
+    LABEL_PROVENANCE.clear()
+    if label_source not in {"patients", "samples", "ontology"}:
+        raise ValueError("label_source must be 'patients', 'samples' or 'ontology'")
 
+    why_missing = None
     if label_source == "patients":
         ser = clin_pat.set_index("patientId")[label_column].astype(str).str.strip()
-    else:
+    elif label_source == "samples":
         ser = clin_sam.set_index("sampleId")[label_column].astype(str).str.strip()
+    else:
+        ann = _ontology_case_annotations(clin_pat, clin_sam, ontology_cfg)
+        label_column = label_column or "gdc_tumor_grade"
+        if label_column not in ann.columns:
+            raise ValueError(f"'{label_column}' is not a column of the ontology annotation; "
+                             f"available: {', '.join(c for c in ann.columns if c != 'subject_id')}")
+        ann = ann.set_index("subject_id")
+        ann.index.name = "patientId"
+        ser = ann[label_column]
+        # a patient without a value is listed by the reason: the diagnosis did not resolve, or the
+        # resolved concept does not determine the value (e.g. no grade for Oligodendroglioma)
+        why_missing = ann["disease_concept_label"].map(lambda c: f"concept '{c}' has no {label_column}")
+        why_missing = why_missing.where(ann["disease_concept_id"].notna(), "diagnosis unresolved")
+        LABEL_PROVENANCE["annotations"] = ann
+        LABEL_PROVENANCE["column"] = label_column
 
     if label_map_override is not None:
         mapped = ser.map({k: int(v) for k, v in label_map_override.items()})
@@ -291,7 +312,10 @@ def _build_binary_labels_general(
         if bad.any():
             # missing values are NaN (pandas >= 3 keeps them through astype(str)) or "nan" (pandas 2)
             shown = ser[bad].map(lambda v: "<missing>" if pd.isna(v) or str(v).strip() in ("", "nan", "None")
-                                 else str(v)).value_counts()
+                                 else str(v))
+            if why_missing is not None:
+                shown = shown.where(shown != "<missing>", why_missing[bad])
+            shown = shown.value_counts()
             listing = "; ".join(f"{k!r} ({n})" for k, n in shown.items())
             unit = "samples" if label_source == "samples" else "patients"
             if not drop_unmapped:
@@ -323,10 +347,58 @@ def _build_binary_labels_general(
         labels = tmp.groupby("patientId")["y"].first().astype(int)
         labels.index.name = "patientId"
     else:
-        if label_source == "patients":
+        if label_source in ("patients", "ontology"):
             labels.index.name = "patientId"
 
     return labels, inv
+
+
+def _ontology_case_annotations(clin_pat: pd.DataFrame, clin_sam: pd.DataFrame,
+                               ontology_cfg: Optional[dict] = None) -> pd.DataFrame:
+    """One row per patient from the ontology layer (src/ontology.py), as data_model computes it:
+    the NCIt concept of the diagnosis (source columns tried in the order of
+    config/ontology/element_map.yaml) and the GDC values derived from it, e.g. gdc_tumor_grade."""
+    from .ontology import OntologyLayer
+    oc = ontology_cfg or {}
+
+    def folder(value: str) -> Path:            # as given, else relative to the repository
+        f = Path(value)
+        return f if f.is_absolute() or f.exists() else Path(__file__).resolve().parents[1] / f
+
+    layer = OntologyLayer(folder(oc.get("dir") or "config/ontology"),
+                          folder(oc.get("schemas_dir") or "src/gdcdictionary/schemas"))
+    ann = layer.annotate_cases(clin_pat, clin_sam, patient_id_col="patientId")
+    ann["skipped_source_values"] = ann["subject_id"].map(_skipped_source_values(layer, clin_pat, clin_sam, ann))
+    return ann
+
+
+def _skipped_source_values(layer, clin_pat: pd.DataFrame, clin_sam: pd.DataFrame, ann: pd.DataFrame) -> Dict[str, str]:
+    """Per patient, the diagnosis values that have no curated mapping in the columns tried before
+    the one that gave the concept (all such columns for an unresolved patient), as
+    "COLUMN=value; ...". A concept taken from a coarser column after such a value deserves a look:
+    the coarser code may not describe the same tumor (e.g. an unmapped detailed label next to a
+    general OncoTree code)."""
+    from .ontology import sample_subject_ids
+    tables = {"patients": clin_pat.assign(__subject_id=clin_pat["patientId"].astype(str)),
+              "samples": clin_sam.assign(__subject_id=sample_subject_ids(clin_sam))}
+    won = dict(zip(ann["subject_id"], ann["disease_source"]))
+    out: Dict[str, List[str]] = {sid: [] for sid in won}
+    reached = set()
+    for src in layer.elements["disease"]["sources"]:
+        df = tables.get(src.get("table"))
+        if df is None or src.get("column") not in df.columns:
+            continue
+        key = f'{src["table"]}.{src["column"]}'
+        per_subject = (df[["__subject_id", src["column"]]].dropna()
+                       .groupby("__subject_id")[src["column"]].agg(lambda v: v.mode().iat[0]))
+        for sid, raw in per_subject.items():
+            if sid not in out or sid in reached:
+                continue
+            if won.get(sid) == key:
+                reached.add(sid)
+            elif not layer.resolve(src["system"], raw).ok:
+                out[sid].append(f'{src["column"]}={raw}')
+    return {sid: "; ".join(v) for sid, v in out.items()}
 
 def _slug(s: str) -> str:
     return str(s).replace(" ", "_")
@@ -477,6 +549,8 @@ MODALITY_SYNONYMS = {"microrna": "mirna", "cna": "linear_cna", "cna_linear": "li
 SELECTION_SUMMARY: List[dict] = []
 # label values left out with drop_unmapped (value -> number of samples or patients)
 LABELS_LEFT_OUT: Dict[str, int] = {}
+# label_source ontology: {"annotations": one row per patient (index patientId), "column": label column}
+LABEL_PROVENANCE: Dict[str, object] = {}
 
 
 def load_and_prepare(
@@ -496,6 +570,7 @@ def load_and_prepare(
     drop_unmapped: bool = False,
     fdr_fallback: bool = True,
     omics_files: Optional[Dict[str, str]] = None,
+    ontology_cfg: Optional[dict] = None,
 ):
     """select_features=False returns the aligned patient x feature matrices before feature
     selection and scaling (used by benchmark.py, which refits the selection inside each CV fold).
@@ -533,6 +608,7 @@ def load_and_prepare(
         label_map_override=user_map,
         drop_unmapped=drop_unmapped,
         collapse_to_patient=True,
+        ontology_cfg=ontology_cfg,
     )
 
     omics_dict: Dict[str, pd.DataFrame] = {}
@@ -562,7 +638,7 @@ def load_and_prepare(
             df = df2.groupby("patientId").aggregate("median")
             df.index.name = "patientId"
         else:
-            if label_source == "patients":
+            if label_source in ("patients", "ontology"):
                 df.index = df.index.astype(str).str.replace(r"-\d+$", "", regex=True)
                 df.index.name = "patientId"
             else:
@@ -676,6 +752,46 @@ def _studies_for_ct(ct: str, c_map: Dict[str, List[str]], p_map: Dict[str, List[
     return out
 
 
+def _ontology_cfg(cfg: dict, lc: dict) -> dict:
+    """Where the ontology layer reads its mappings (label source ontology): the folders data_model
+    uses by default, or processor.labels.<type>.ontology_dir / schemas_dir."""
+    return {"dir": lc.get("ontology_dir") or (cfg.get("search") or {}).get("ontology_dir") or "config/ontology",
+            "schemas_dir": lc.get("schemas_dir") or "src/gdcdictionary/schemas"}
+
+
+PROVENANCE_COLUMNS = ["disease_concept_id", "disease_concept_label", "disease_predicate", "disease_source",
+                      "disease_source_value", "skipped_source_values", "grade_concept_id", "grade_concept_label",
+                      "gdc_tumor_grade"]
+
+
+def _write_label_provenance(path: Path, y_tr: pd.Series, y_te: pd.Series) -> None:
+    """label_source ontology: one row per modeled patient with the label, the split, and how the
+    ontology layer arrived at it (source column and value, NCIt concept, match predicate, grade).
+    Removed for the other label sources, so the file never describes an earlier run."""
+    ann = LABEL_PROVENANCE.get("annotations")
+    if ann is None:
+        if path.exists():
+            path.unlink()
+        return
+    y = pd.concat([y_tr.rename("label").to_frame().assign(split="train"),
+                   y_te.rename("label").to_frame().assign(split="test")])
+    y.index = y.index.astype(str)
+    cols = list(dict.fromkeys(PROVENANCE_COLUMNS + [str(LABEL_PROVENANCE.get("column"))]))
+    out = y.join(ann[[c for c in cols if c in ann.columns]])
+    out.index.name = "patientId"
+    out.to_csv(path, sep="\t")
+    by = out.groupby(["disease_source", "disease_predicate"], dropna=False).size()
+    print("[processor] labels from the ontology layer: "
+          + "; ".join(f"{src} {pred}: {n}" for (src, pred), n in by.items()) + f" -> {path}")
+    after_unmapped = out[out["skipped_source_values"].fillna("") != ""]
+    if len(after_unmapped):
+        top = after_unmapped["skipped_source_values"].value_counts().head(5)
+        print(f"[processor] {len(after_unmapped)} of these labels come from a coarser column because a more "
+              "specific value has no curated mapping (column skipped_source_values): "
+              + "; ".join(f"{k} ({n})" for k, n in top.items()) + (" ..." if len(top) < after_unmapped[
+                  "skipped_source_values"].nunique() else ""))
+
+
 def data_process():
     """
     Read config and run preprocessing per (portal, study_id) under:
@@ -717,6 +833,8 @@ def data_process():
         lc = labels_cfg.get(ct, {})
         label_source = lc.get("source", "samples")
         label_column = lc.get("column", None)
+        if label_source == "ontology" and not label_column:
+            label_column = "gdc_tumor_grade"
         label_map = lc.get("map", None)
         var_threshold = lc.get("var_threshold", 0.01)
         alpha = lc.get("alpha", 0.05)
@@ -726,6 +844,7 @@ def data_process():
         fdr_fallback = bool(lc.get("fdr_fallback", True))
         drop_unmapped = bool(lc.get("drop_unmapped", False))
         omics_files = lc.get("omics_files") or None
+        ontology_cfg = _ontology_cfg(cfg, lc)
 
         for portal, study_id in studies:
             rawData_dir = fetch_root / portal / ct_slug / study_id
@@ -752,10 +871,12 @@ def data_process():
                 fdr_fallback=fdr_fallback,
                 drop_unmapped=drop_unmapped,
                 omics_files=omics_files,
+                ontology_cfg=ontology_cfg,
             )
 
             out_dir = Path("data/gdm/filtered") / portal / ct_slug / study_id
             out_dir.mkdir(parents=True, exist_ok=True)
+            _write_label_provenance(out_dir / "labels_provenance.tsv", y_tr, y_te)
             pd.DataFrame(SELECTION_SUMMARY).to_csv(out_dir / "feature_selection.tsv", sep="\t", index=False)
 
             # write clinical subsets
@@ -793,7 +914,7 @@ if __name__ == "__main__":
     p.add_argument("--ccdi-csv", type=str, default=None)
     p.add_argument("--cancer-type", type=str, required=True)
     p.add_argument("--modalities", nargs="+", required=True)
-    p.add_argument("--label-source", choices=["patients", "samples"], required=True)
+    p.add_argument("--label-source", choices=["patients", "samples", "ontology"], required=True)
     p.add_argument("--label-column", type=str, required=True)
     p.add_argument("--label-map", type=str, default=None, help="Binary mapping like 'FHWT=0,DAWT=1'")
     p.add_argument("--top-k", type=int, default=500)
