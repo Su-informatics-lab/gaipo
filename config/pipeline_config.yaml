@@ -109,7 +109,7 @@ processor:
       top_k: [1000, 500, 500]
       fdr_fallback: true        # fewer than top_k pass FDR -> top_k by ANOVA F after the variance filter
       test_size: 0.2
-      seed: 123
+      seed: 2027
     Glioma:
       # Labels from the ontology layer: each patient's diagnosis is resolved to an NCIt concept
       # (source columns in the order of config/ontology/element_map.yaml: CANCER_TYPE_DETAILED,
@@ -136,7 +136,7 @@ processor:
       top_k: [1000, 1000]
       fdr_fallback: true
       test_size: 0.2
-      seed: 123
+      seed: 2027
 
 # 10) graph_constructor.py
 patient_similarity_graph:
@@ -148,11 +148,11 @@ model_mogonet:
   mode: train                 # or infer
   checkpoints_dir: data/models
   edges_per_node: 5
-  gcn_hidden: [200, 200, 100]
+  gcn_hidden: [400, 400, 100]
   epochs: { pretrain: 50, train: 400 }
   lr: { enc_pretrain: 1.0e-3, enc: 5.0e-4, clf: 1.0e-3 }
   device: cpu # For GPU: (1) cuda or gpu: an NVIDIA GPU; (2) mps: the GPU of an Apple-silicon Mac.
-  seed: 123
+  seed: 2027
   clinical_view:
     enabled: true
     # Choose any columns that appear in processor’s clinical_train/test.parquet
@@ -180,6 +180,8 @@ post_analysis:
     edges_per_node: 5
     out_dir: data/analysis/feature_selection
 
+  # evaluate_on: cv
+
   # Ward clustering of the trained model's latent features (GCN embeddings); with two clusters,
   # lower median OS months = High-risk; KM curves of the clusters
   clustering:
@@ -194,7 +196,7 @@ post_analysis:
 #     python -m src.main --call benchmark). MOGONET uses the model_mogonet settings above.
 benchmark:
   n_splits: 5
-  seed: 123                     # one seed: StratifiedKFold shuffle + MOGONET / Random Forest initialization
+  seed: 2027                   # one seed: StratifiedKFold shuffle + MOGONET / Random Forest initialization
   sd_ddof: 1                    # SD over the n_splits folds: 1 = sample SD (pandas), 0 = population SD (numpy.std)
   models: [mogonet, naive_bayes, random_forest]
   feature_selection: in_fold    # in_fold: refit processor feature selection on each training fold
