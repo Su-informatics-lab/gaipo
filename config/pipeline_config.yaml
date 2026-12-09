@@ -141,7 +141,7 @@ processor:
 # 10) graph_constructor.py
 patient_similarity_graph:
   edges_per_node: 5  
-  save_graphml: false 
+  save_graphml: true 
 
 # 11) graph_ai_model.py
 model_mogonet:
