@@ -106,11 +106,43 @@ def _studies_for_ct(ct: str, c_map: Dict[str, List[str]], p_map: Dict[str, List[
         out.append(("pedcbio", sid))
     return out
 
+def _gcn_hidden(model_cfg: dict) -> Tuple[int, int, int]:
+    """model_mogonet.gcn_hidden: the output sizes of the three graph-convolution layers of each
+    encoder (the last one is the size of a patient's embedding)."""
+    dims = model_cfg.get("gcn_hidden", [400, 400, 200])
+    if not isinstance(dims, (list, tuple)) or len(dims) != 3 or any(int(d) < 1 for d in dims):
+        raise ValueError(f"model_mogonet.gcn_hidden must be three positive layer sizes, e.g. [400, 400, 200]; got {dims!r}")
+    return tuple(int(d) for d in dims)
+
+
+def _sparse_ops_work(device: str) -> bool:
+    """The GCN multiplies a sparse adjacency with a dense matrix; try that once on the device."""
+    try:
+        a = torch.sparse_coo_tensor(torch.tensor([[0, 1], [1, 0]]), torch.ones(2), (2, 2), device=device).coalesce()
+        torch.sparse.mm(a, torch.ones(2, 2, device=device))
+        return True
+    except Exception:
+        return False
+
+
 def _device_from_cfg(model_cfg: dict) -> str:
-    dev = str(model_cfg.get("device", "cpu")).lower()
-    if dev == "cuda" and torch.cuda.is_available():
-        return "cuda"
-    return "cpu"
+    """model_mogonet.device -> a torch device that can run the model. Accepted (any case): cpu,
+    cuda or gpu (an NVIDIA GPU; cuda:1 picks one), mps (Apple GPU). A GPU that is not available,
+    or that cannot run the model's sparse graph operations, falls back to cpu with a message."""
+    asked = str(model_cfg.get("device", "cpu")).strip().lower()
+    dev = "cuda" + asked[3:] if asked.startswith("gpu") else asked
+    if dev == "cpu":
+        return "cpu"
+    if dev.split(":")[0] not in ("cuda", "mps"):
+        raise ValueError(f"model_mogonet.device: '{asked}' is not a device; use cpu, cuda (or gpu) or mps")
+    available = torch.cuda.is_available() if dev.startswith("cuda") else torch.backends.mps.is_available()
+    if not available:
+        print(f"[graph_ai] device '{asked}' is not available on this machine; using cpu.")
+        return "cpu"
+    if not _sparse_ops_work(dev):
+        print(f"[graph_ai] device '{asked}' cannot run the sparse graph operations of the model; using cpu.")
+        return "cpu"
+    return dev
 
 
 # ==========================
@@ -475,7 +507,7 @@ def train_with_split(
     seed: int = 1234,
     clinical_graph: bool = False,
 ) -> Tuple[Dict[str, float], Dict[str, nn.Module]]:
-    set_seed(seed)  # benchmark.py passes one seed per CV repeat; graph_ai_model() keeps 1234
+    set_seed(seed)  # benchmark.py passes benchmark.seed; graph_ai_model() passes model_mogonet.seed (default 1234)
     graph_views = graph_view_names(view_names, clinical_graph)
 
     # Label normalization (robust)
@@ -649,7 +681,8 @@ def graph_ai_model():
       gcn_hidden: [400,400,200]
       epochs: {pretrain: 50, train: 400}
       lr: {enc_pretrain:1e-3, enc:5e-4, clf:1e-3}
-      device: cpu|cuda
+      device: cpu      # or cuda / gpu (NVIDIA), mps (Apple); falls back to cpu when it cannot be used
+      seed: 1234       # random seed of the training run (weight initialization, dropout); saved in metrics.json
       # OPTIONAL:
       clinical_view:
         enabled: true
@@ -661,7 +694,7 @@ def graph_ai_model():
     mode = str(model_cfg.get("mode", "train")).lower()
     expr_profiles = cfg.get("expression_profiles", {})
     edges_per_node = int(model_cfg.get("edges_per_node", 5))
-    dim_he_list = tuple(model_cfg.get("gcn_hidden", [400, 400, 200]))
+    dim_he_list = _gcn_hidden(model_cfg)
     epochs = model_cfg.get("epochs", {}) or {}
     num_epoch_pretrain = int(epochs.get("pretrain", 50))
     num_epoch = int(epochs.get("train", 400))
@@ -669,9 +702,8 @@ def graph_ai_model():
     lr_e_pre = float(lr_cfg.get("enc_pretrain", 1e-3))
     lr_e = float(lr_cfg.get("enc", 5e-4))
     lr_c = float(lr_cfg.get("clf", 1e-3))
-    device = str(model_cfg.get("device", "cpu")).lower()
-    if device == "cuda" and not torch.cuda.is_available():
-        device = "cpu"
+    device = _device_from_cfg(model_cfg)
+    seed = int(model_cfg.get("seed", 1234))       # 1234: the value used before the seed was configurable
     ckpt_root = Path(model_cfg.get("checkpoints_dir", "data/models"))
 
     ct_list = cfg.get("cancer_type_interest", [])
@@ -745,8 +777,9 @@ def graph_ai_model():
                     device=device,
                     save_dir=ckpt_dir,
                     clinical_graph=clinical_graph,
+                    seed=seed,
                 )
-                print(f"[graph_ai] {ct} [{portal}:{study_id}]: final metrics: {metrics}")
+                print(f"[graph_ai] {ct} [{portal}:{study_id}]: final metrics (seed {seed}): {metrics}")
                 save_metrics(ckpt_dir, {
                     "cancer_type": ct, "portal": portal, "study_id": study_id,
                     "evaluation": "held-out test split (data_process labels_train.csv / labels_test.csv)",
@@ -758,7 +791,8 @@ def graph_ai_model():
                     "read_at": "last training epoch (no early stopping)",
                     "hyperparameters": {"edges_per_node": edges_per_node, "gcn_hidden": list(dim_he_list),
                                         "epochs": {"pretrain": num_epoch_pretrain, "train": num_epoch},
-                                        "lr": {"enc_pretrain": lr_e_pre, "enc": lr_e, "clf": lr_c}},
+                                        "lr": {"enc_pretrain": lr_e_pre, "enc": lr_e, "clf": lr_c},
+                                        "seed": seed, "device": device},
                 })
                 print(f"[graph_ai] {ct} [{portal}:{study_id}]: checkpoints and metrics.json saved -> {ckpt_dir}")
 

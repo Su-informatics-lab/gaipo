@@ -28,5 +28,11 @@ NCIT:C129309	Diffuse Midline Glioma, H3 K27M-Mutant	is_a	NCIT:C185368	Diffuse Mi
 NCIT:C4047	Pilocytic Astrocytoma	is_a	NCIT:C132067	Low Grade Glioma	NCIt	via C177797 WHO Grade 1 Glioma
 NCIT:C3696	Subependymal Giant Cell Astrocytoma	is_a	NCIT:C132067	Low Grade Glioma	GAIPO curation	WHO CNS5 grade 1; NCIt C177797 (WHO Grade 1 Glioma) definition names it
 NCIT:C3058	Glioblastoma	is_a	NCIT:C4822	Malignant Glioma	GAIPO curation	WHO grade 4 glioma
+NCIT:C4747	Glioneuronal and Neuronal Tumors	typical_primary_site	NCIT:C12439	Brain	GAIPO curation	NCIt definition: central nervous system neoplasms; fallback only; spinal primaries need a topography code
+NCIT:C9505	Dysembryoplastic Neuroepithelial Tumor	is_a	NCIT:C4747	Glioneuronal and Neuronal Tumors	NCIt	listed under Glioneuronal and Neuronal Tumors
+NCIT:C129431	Rosette-Forming Glioneuronal Tumor	is_a	NCIT:C4747	Glioneuronal and Neuronal Tumors	NCIt	listed under Glioneuronal and Neuronal Tumors
+NCIT:C3788	Ganglioglioma	is_a	NCIT:C4747	Glioneuronal and Neuronal Tumors	NCIt	listed under Glioneuronal and Neuronal Tumors
+NCIT:C9476	Desmoplastic Infantile Astrocytoma	is_a	NCIT:C4747	Glioneuronal and Neuronal Tumors	NCIt	listed under Glioneuronal and Neuronal Tumors
+NCIT:C129424	Diffuse Leptomeningeal Glioneuronal Tumor	is_a	NCIT:C4747	Glioneuronal and Neuronal Tumors	GAIPO curation	WHO CNS5 lists it among the glioneuronal and neuronal tumors
 NCIT:C132067	Low Grade Glioma	has_grade	NCIT:C14161	Low Grade	GAIPO curation	GDC diagnosis.tumor_grade 'Low Grade'
 NCIT:C4822	Malignant Glioma	has_grade	NCIT:C14158	High Grade	GAIPO curation	GDC diagnosis.tumor_grade 'High Grade'

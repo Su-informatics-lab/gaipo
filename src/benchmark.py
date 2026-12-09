@@ -59,7 +59,7 @@ from sklearn.naive_bayes import GaussianNB
 
 from . import graph_ai as gai
 from .study_scope import modeling_studies
-from .processor import feature_filter_scaler, load_and_prepare
+from .processor import _ontology_cfg, feature_filter_scaler, load_and_prepare
 
 MODELS = ("mogonet", "naive_bayes", "random_forest")
 METRICS = ("acc", "f1", "auc")
@@ -101,12 +101,10 @@ def _mogonet_cfg(cfg: dict) -> dict:
     """Same keys and defaults as graph_ai.graph_ai_model()."""
     m = cfg.get("model_mogonet", {}) or {}
     epochs, lr = m.get("epochs", {}) or {}, m.get("lr", {}) or {}
-    device = str(m.get("device", "cpu")).lower()
-    if device == "cuda" and not gai.torch.cuda.is_available():
-        device = "cpu"
+    device = gai._device_from_cfg(m)
     return {
         "edges_per_node": int(m.get("edges_per_node", 5)),
-        "dim_he_list": tuple(m.get("gcn_hidden", [400, 400, 200])),
+        "dim_he_list": gai._gcn_hidden(m),
         "num_epoch_pretrain": int(epochs.get("pretrain", 50)),
         "num_epoch": int(epochs.get("train", 400)),
         "lr_e_pretrain": float(lr.get("enc_pretrain", 1e-3)),
@@ -132,6 +130,7 @@ def _label_cfg(cfg: dict, ct: str) -> dict:
         "fdr_fallback": bool(lc.get("fdr_fallback", True)),
         "drop_unmapped": bool(lc.get("drop_unmapped", False)),
         "omics_files": lc.get("omics_files") or None,
+        "ontology_cfg": _ontology_cfg(cfg, lc),
     }
 
 
@@ -176,6 +175,7 @@ def load_cohort(cfg: dict, ct: str, portal: str, study_id: str, mods: List[str],
             top_k=lc["top_k"], test_size=lc["test_size"], random_state=lc["random_state"],
             label_map=lc["label_map"], var_threshold=lc["var_threshold"], alpha=lc["alpha"],
             select_features=False, drop_unmapped=lc["drop_unmapped"], omics_files=lc["omics_files"],
+            ontology_cfg=lc["ontology_cfg"],
         )
         _, _, y_tr, y_te, _, _, _, omics, clin, _, _ = out
         y = pd.concat([y_tr, y_te])

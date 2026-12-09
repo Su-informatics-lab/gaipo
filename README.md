@@ -257,6 +257,45 @@ Optional `class_names` (e.g. `class_names: {0: Low-grade, 1: High-grade}`) names
 cohort table and the KM plots; without it, names come from the map (the single value of a class, or
 Low-grade / High-grade when every value of the class says so).
 
+**Labels from the ontology layer.** With `source: ontology` the class is a value that the ontology
+layer derives from each patient's diagnosis, so the labels follow the same standardization as the
+data model instead of one source column:
+
+```yaml
+    Glioma:
+      source: ontology
+      column: gdc_tumor_grade            # default; any column of the ontology annotation
+      map: {"Low Grade": 0, "High Grade": 1}
+      drop_unmapped: true                # leave out patients without a grade
+```
+
+For every patient, the diagnosis columns are tried in the order of `config/ontology/element_map.yaml`
+(for PBTA: `CANCER_TYPE_DETAILED`, then `WHO_CNS_DIAGNOSIS`, then `ONCOTREE_CODE`, then
+`CANCER_TYPE`; fields that repeat one of these, such as `MOLECULAR_SUBTYPE` and `CANCER_GROUP`, and
+the free-text pathology diagnosis are not read). An empty value or a
+value without a curated mapping is skipped, and a patient with several samples is represented by
+the most frequent value of the column. The first value that resolves gives the NCIt concept, and
+the concept gives the grade (`has_grade` in `config/ontology/concept_relations.tsv`, inherited by
+subtypes: e.g. Pilocytic Astrocytoma is Low Grade, Diffuse Midline Glioma, H3 K27-Altered is High
+Grade). Patients whose diagnosis does not resolve, or whose concept has no grade (e.g.
+Medulloblastoma, Oligodendroglioma), are left out and counted in the log. `data_process` writes
+`labels_provenance.tsv` next to the labels: one row per modeled patient with the label, the split,
+the source column and value, the NCIt concept, the match predicate and the grade. Its column
+`skipped_source_values` lists values without a curated mapping in the columns tried before the one
+that gave the concept (e.g. `CANCER_TYPE_DETAILED=Inflammatory lesion` for a patient whose concept
+came from `ONCOTREE_CODE`). The log counts these patients: review them, and add a mapping for the
+value to `config/ontology/source_terms.sssom.tsv` where the coarser code does not describe the tumor.
+`source_grades` gives the grade every filled diagnosis column implies when it is resolved by itself
+(e.g. `CANCER_TYPE_DETAILED=Low Grade; WHO_CNS_DIAGNOSIS=High Grade; ...`), and `grade_conflict`
+is true when two columns imply different grades. The label still follows the first column that
+resolves; the log counts the conflicts so they can be reported or reviewed.
+
+A WHO diagnosis is written as "family, type" (e.g. "Low-Grade Glioma, Pilocytic astrocytoma"). It
+maps to the concept of the type when that concept lies under the family's grade concept (Pilocytic
+Astrocytoma under Low Grade Glioma), and otherwise to the family's grade concept as a broad match
+(e.g. "High-Grade Glioma, Pleomorphic xanthoastrocytoma" to Malignant Glioma, because the type can
+be grade 2 or 3), so a stated grade group is never lost.
+
 The labels apply to every study of a cancer type. If two studies of one type use different values (as PBTA and CPTAC do), process one study at a time by commenting out the other study ID in step 3. To model only the classes in the map (e.g. low- vs high-grade glioma when the extract also holds other tumor types or blank values), add `drop_unmapped: true` under the cancer type: samples whose value is missing or not in the map are then left out, and the processor prints how many per value.
 
 **6. Run and check.**
@@ -523,6 +562,22 @@ For valid evaluation, GAIPO should fit all data-dependent transformations using 
 - Risk-group thresholds used for survival comparisons.
 
 Record the configuration, software versions, random seeds, cohort manifest, and source-data release used for each experiment.
+
+Three seeds in `config/pipeline_config.yaml` control the random parts of a run:
+
+| Setting | Controls | Steps to rerun after a change |
+|---|---|---|
+| `processor.labels.<type>.seed` | the train/test split (feature selection uses all patients and does not change) | `data_process`, `graph_construct`, `graph_ai_model`, `post_analysis` |
+| `model_mogonet.seed` | weight initialization and dropout of the model trained by `graph_ai_model` (default 1234; saved in `metrics.json`) | `graph_ai_model`, `post_analysis` |
+| `benchmark.seed` | the cross-validation folds and the initialization of MOGONET and Random Forest in the benchmark | `benchmark` (and `post_analysis` when `feature_selection.evaluate_on` is `cv`) |
+
+`model_mogonet.device` is `cpu`, `cuda` (or `gpu`, an NVIDIA GPU) or `mps` (Apple GPU), in any case.
+A GPU that is not available, or that cannot run the sparse graph operations of the model, falls
+back to `cpu` with a message; the device used is saved in `metrics.json`. Results can differ
+slightly between devices, so keep one device for the runs you compare. The model settings
+(`gcn_hidden`, `epochs`, `lr`, `edges_per_node`) are shared by `graph_ai_model` and `benchmark`:
+compare settings on the cross-validation benchmark, not on the held-out test split, and rerun
+`graph_ai_model`, `post_analysis` and `benchmark` after a change.
 
 ## Troubleshooting
 
