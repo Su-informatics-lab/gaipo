@@ -42,9 +42,11 @@ Outputs (under gdm_root)
 ------------------------
 by_source/<portal>/<ct_slug>/<study_id>/      # one bundle per source; same layout as below
   clinical/  nodes/  indexes/
+by_cancer_type/<ct_slug>/                     # only for a cancer type with several sources: its studies
+  clinical/  nodes/  indexes/                 # pooled, one case per patient with the samples of every study
 indexes/source_manifest.parquet               # case submitter_id -> cancer_type, portal, study_id
 
-Project-level tables (union of all by_source bundles; a patient present in both portals is kept once):
+Project-level tables (all cancer types; a patient present in two studies of a cancer type is one case):
 clinical/
   clinical_subjects.parquet
   clinical_samples.parquet
@@ -157,10 +159,6 @@ from jsonschema import Draft7Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT7, DRAFT4
 from datetime import datetime, timezone
-try:
-    from .study_scope import is_modeled, modeling_studies, pipeline_cfg
-except ImportError:                      # run as a script from src/
-    from study_scope import is_modeled, modeling_studies, pipeline_cfg  # type: ignore
 import uuid
 # ==============================================================================
 # Utilities. & Helpers
@@ -1781,11 +1779,26 @@ def discover_clinical_sources(fetch_root: Union[str, Path],
     return found
 
 
+def pool_clinical(patients: List[pd.DataFrame], samples: List[pd.DataFrame]) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    The clinical tables of several studies of one cancer type as one pair of tables: one row per
+    patient (the row of the first study that lists the patient) and one row per sample. A patient
+    present in two studies keeps the samples of both, so the ontology layer resolves the diagnosis
+    from all of them. Used for the project-level tables below and by scripts/ontology_report.py
+    (row "ALL"), so that both give the same counts.
+    """
+    pid = "patientId" if "patientId" in patients[0].columns else "submitter_id"
+    p = pd.concat(patients, ignore_index=True).drop_duplicates(pid)
+    s = pd.concat(samples, ignore_index=True).drop_duplicates("sampleId")
+    return p, s
+
+
 def _merge_source_tables(gdm_root: Path, source_roots: List[Path]) -> None:
     """
-    Project-level tables under data/gdm/{clinical,nodes,indexes}/ = union of the per-source
-    tables under data/gdm/by_source/..., one row per record (a patient present in both
-    portals is kept once; data/gdm/indexes/source_manifest.parquet keeps every source).
+    Project-level tables under data/gdm/{clinical,nodes,indexes}/ = union of the bundles in
+    source_roots (one per cancer type: its by_source bundle, or its pooled by_cancer_type bundle
+    when the type has several sources), one row per record.
+    data/gdm/indexes/source_manifest.parquet keeps every source of every case.
     """
     dedupe_key = {"concept_annotations.parquet": "subject_id"}
     for sub in ("clinical", "nodes", "indexes"):
@@ -1817,9 +1830,15 @@ def build_data_model(
 
     Reads   data/fetch/cbioportal_api_request/<portal>/<ct_slug>/<study_id>/clinical_{patients,samples}.csv
     Writes  data/gdm/by_source/<portal>/<ct_slug>/<study_id>/{clinical,nodes,indexes}/   (one bundle per source)
-            data/gdm/{clinical,nodes,indexes}/                                         (union of all sources)
+            data/gdm/by_cancer_type/<ct_slug>/{clinical,nodes,indexes}/                (a type with several sources:
+                                                                                        its studies pooled, one case per patient)
+            data/gdm/{clinical,nodes,indexes}/                                         (project level: all cancer types)
             data/gdm/indexes/source_manifest.parquet                                   (case -> cancer type, portal, study)
             data/metadata/                                                             (validation + provenance)
+
+    Every study found under the fetch folder for the cancer types of interest becomes part of the
+    data model, also a study that modeling_studyId (pipeline_config.yaml) leaves out of data_process
+    and the model steps: e.g. glioma from cBioPortal (brain_cptac_2020) and PedcBioPortal (pbta_all).
     """
     cfg = _cfg_load()
     schemas_dir = schemas_dir or cfg.get("schemas_dir", "src/gdcdictionary/schemas")
@@ -1831,14 +1850,6 @@ def build_data_model(
         Path((cfg.get("output_roots", {}) or {}).get("fetch_root", "data/fetch")) / "cbioportal_api_request")
     cancer_types = cfg.get("cancer_type_interest", []) or []
     sources = discover_clinical_sources(fetch_root, cancer_types)
-    # modeling_studyId in pipeline_config.yaml (if set) limits the modeled studies, e.g. Glioma -> pbta_all
-    pcfg = pipeline_cfg()
-    for ct in cancer_types:
-        modeling_studies(pcfg, ct)                      # raises on an entry that is not configured
-    skipped = [s for s in sources if not is_modeled(pcfg, s["cancer_type"], s["portal"], s["study_id"])]
-    sources = [s for s in sources if s not in skipped]
-    for s in skipped:
-        print(f"[data_model] not modeled (modeling_studyId): {s['cancer_type']} | {s['portal']} | {s['study_id']}")
     print(f"[data_model] cancer types: {cancer_types}; {len(sources)} clinical source(s) under {fetch_root}")
     for src in sources:
         print(f"   - {src['cancer_type']} | {src['portal']} | {src['study_id']} | {src['dir']}")
@@ -1853,6 +1864,7 @@ def build_data_model(
         source_roots: List[Path] = []
         manifest_parts = []
         unmapped_parts = []
+        by_type: Dict[str, List[Tuple[pd.DataFrame, pd.DataFrame, Path]]] = {}
         file_node_df = pd.DataFrame()
 
         for src in sources:
@@ -1866,6 +1878,7 @@ def build_data_model(
             out_root = dm.gdm_root / "by_source" / portal / slug / study_id
             node_frames = dm.write_case_bundle(patients, samples, project_id=project_id, out_root=out_root)
             source_roots.append(out_root)
+            by_type.setdefault(ct, []).append((patients, samples, out_root))
 
             # per-node validation reports (non-raising), tagged with their source
             reps = [
@@ -1924,8 +1937,22 @@ def build_data_model(
                   f"Run data_fetch,data_extract first.")
             return
 
-        # project-level union + manifest (one table per node across all sources)
-        _merge_source_tables(dm.gdm_root, source_roots)
+        # project-level tables: one bundle per cancer type, then the union over the cancer types.
+        # A type with one source uses that bundle. With several sources (e.g. glioma from cBioPortal
+        # and PedcBioPortal) the bundle is rebuilt from the pooled clinical tables, so that a patient
+        # present in two studies is one case with the samples of both.
+        merge_roots: List[Path] = []
+        for ct, parts in by_type.items():
+            if len(parts) == 1:
+                merge_roots.append(parts[0][2])
+                continue
+            pooled_p, pooled_s = pool_clinical([p for p, _, _ in parts], [s for _, s, _ in parts])
+            pooled_root = dm.gdm_root / "by_cancer_type" / _ct_slug(ct)
+            pooled = dm.write_case_bundle(pooled_p, pooled_s, project_id=project_id, out_root=pooled_root)
+            merge_roots.append(pooled_root)
+            print(f"[data_model] {ct}: {len(parts)} sources with {sum(len(p) for p, _, _ in parts)} patient "
+                  f"records pooled into {len(pooled['case'])} cases -> {pooled_root}")
+        _merge_source_tables(dm.gdm_root, merge_roots)
         pd.concat(manifest_parts, ignore_index=True).to_parquet(
             dm.gdm_root / "indexes" / "source_manifest.parquet", compression="zstd", index=False)
         if unmapped_parts:

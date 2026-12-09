@@ -1,13 +1,14 @@
 """
 study_scope.py - Which studies each pipeline step uses.
 
-data_fetch and data_extract use every study in cBio_studyId / pedcBio_studyId. The steps that
-build the modeling data and models (data_process, data_model, graph_construct, graph_ai_model,
+data_fetch, data_extract and data_model use every study in cBio_studyId / pedcBio_studyId. The
+steps that build the training data and the models (data_process, graph_construct, graph_ai_model,
 post_analysis, benchmark) can be limited to a subset per cancer type with
 
     modeling_studyId:
       "Wilms Tumor": "wt_target_2018_pub"
-      "Glioma": "pbta_all"            # brain_cptac_2020 is fetched and extracted, but not modeled
+      "Glioma": "pbta_all"            # brain_cptac_2020 is fetched, extracted and part of the data
+                                      # model, but no model is trained on it
 
 A value is a study ID or a list of them, optionally as "portal:study_id". Without the key (or for
 a cancer type not listed), every configured study is used, as before.

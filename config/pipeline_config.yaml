@@ -76,6 +76,8 @@ cBio_studyId:
 pedcBio_studyId:
 #  "Wilms Tumor": null
   "Glioma": "pbta_all"
+# studies models are trained on (data_process, graph_construct, graph_ai_model, post_analysis, benchmark);
+# data_fetch, data_extract and data_model use every study above
 modeling_studyId:
   "Wilms Tumor": "wt_target_2018_pub"
   "Glioma": "pbta_all"

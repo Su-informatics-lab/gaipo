@@ -37,7 +37,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.data_model import DataModel, _derive_disease_type, cbio_to_case  # noqa: E402
+from src.data_model import DataModel, _derive_disease_type, cbio_to_case, pool_clinical  # noqa: E402
 from src.ontology import OntologyLayer  # noqa: E402
 
 PORTALS = ("cbio", "pedcbio")
@@ -146,9 +146,7 @@ def main() -> None:
                 all_s.append(samples)
             if len(sources) > 1:
                 # combined, one record per patient / sample (the same patient can appear in both portals)
-                pid = "patientId" if "patientId" in all_p[0].columns else "submitter_id"
-                p = pd.concat(all_p, ignore_index=True).drop_duplicates(pid)
-                s = pd.concat(all_s, ignore_index=True).drop_duplicates("sampleId")
+                p, s = pool_clinical(all_p, all_s)      # as the data_model step pools them
                 row, ann, unmapped = summarize(onto, dm, cfg, args, p, s)
                 rows.append({"cancer_type": ct, "portal": "ALL", "study_id": "ALL (deduplicated)", **row})
                 tag = f"{ct.replace(' ', '_')}__ALL"
