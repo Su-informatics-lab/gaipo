@@ -173,11 +173,11 @@ post_analysis:
     group_col:
       "Wilms Tumor": HISTOLOGY_CLASSIFICATION_IN_PRIMARY_TUMOR
       "Glioma": label
-    subset: {"Glioma": test}
+    subset: {"Glioma": test, "Wilms Tumor": test}
     title: {"Wilms Tumor": "OS by histology", "Glioma": "OS by Grade Group"}
     style: publication
     legend: below
-    xlim: [0, 300]
+    xlim: {"Glioma": [0, 300], "Wilms Tumor": [0, 150]}
 
   feature_selection:
     enabled: true
