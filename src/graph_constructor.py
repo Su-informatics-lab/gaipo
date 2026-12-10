@@ -20,7 +20,9 @@ Goal
     • TRTE block graph: build cross edges (TRAIN↔TEST) using the TRAIN threshold,
       with no TEST↔TEST edges
     • Weights = cosine similarity (1 − cosine distance)
-    • Symmetrize with max(A, Aᵀ), add self-loops, then row-normalize
+    • Symmetrize with max(A, Aᵀ), add self-loops, then row-normalize (the .adj.npz files)
+    • GraphML export: the same edges with the cosine similarity as the weight, i.e. the network
+      before self-loops and row normalization (one undirected edge per pair of patients)
 
 Inputs (produced by processor.py)
   data/gdm/filtered/<Cancer_Type>/<mod>_train.parquet
@@ -30,12 +32,13 @@ Inputs (produced by processor.py)
 Outputs
   data/gdm/graphs/<Cancer_Type>/<mod>_train.adj.npz         # CSR adjacency for TRAIN
   data/gdm/graphs/<Cancer_Type>/<mod>_trte_block.adj.npz    # CSR adjacency for TRAIN|TEST block
-  (optional) .graphml exports for inspection
+  (optional) <mod>_train.graphml, <mod>_trte_block.graphml: nodes = patient IDs, edge weight =
+             cosine similarity; graph attributes edge_weight and cosine_distance_cutoff
 
 Config (config/pipeline_config.yaml)
   patient_similarity_graph:   # (older name: graph)
     edges_per_node: 5      # neighbor budget used to derive the cosine distance cutoff on TRAIN (default 15)
-    save_graphml: false    # write GraphML alongside .npz if true
+    save_graphml: false    # write GraphML (edge weight = cosine similarity) alongside .npz if true
   model_mogonet:
     clinical_view: {enabled: true, graph: true}   # also build the clinical graph
 
@@ -100,7 +103,7 @@ B) Spatial single-cell graphs (placeholders)
 from __future__ import annotations
 import os
 import yaml
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, Sequence, Tuple, Union
 import argparse
@@ -284,6 +287,31 @@ def csr_to_edge_index(A: sp.csr_matrix):
 # ==========================
 # NetworkX conversions
 # ==========================
+def build_train_similarity_mogonet(X_tr: ArrayLike, *, radius: float,
+                                   params: MOGONETGraphParams = MOGONETGraphParams()) -> sp.csr_matrix:
+    """The TRAIN graph with the cosine similarity of each connected pair as the weight: the edges
+    of build_train_adjacency_mogonet before self-loops and row normalization (symmetric)."""
+    return build_train_adjacency_mogonet(
+        X_tr, radius=radius, params=replace(params, include_self_loops=False, row_normalize=False))
+
+
+def build_trte_block_similarity_mogonet(X_tr: ArrayLike, X_te: ArrayLike, *, radius: float,
+                                        params: MOGONETGraphParams = MOGONETGraphParams()) -> sp.csr_matrix:
+    """The TRAIN|TEST block graph (cross edges only) with cosine similarities as weights."""
+    return build_trte_block_adjacency_mogonet(
+        X_tr, X_te, radius=radius, params=replace(params, include_self_loops=False, row_normalize=False))
+
+
+def similarity_networkx(S: sp.csr_matrix, node_ids: Sequence[str], radius: float):
+    """NetworkX graph for the GraphML export: one undirected edge per pair of connected patients,
+    weight = cosine similarity. The row-normalized matrix the GCN uses (.adj.npz) has a different
+    weight in each direction of an edge, which an undirected graph cannot hold."""
+    G = csr_to_networkx(S, node_ids=node_ids)
+    G.graph["edge_weight"] = "cosine similarity"
+    G.graph["cosine_distance_cutoff"] = float(radius)
+    return G
+
+
 def csr_to_networkx(
     A: sp.csr_matrix,
     node_ids: Optional[Sequence[str]] = None,
@@ -440,15 +468,17 @@ def _write_view_graphs(df_tr: pd.DataFrame, df_te: pd.DataFrame, view: str, out_
     save_adjacency_npz(A_trte, p_trte)
     print(f"[graph] {tag} / {view}: wrote {p_train.name}, {p_trte.name}")
 
-    # optional GraphML (for inspection)
+    # optional GraphML: the same edges, weight = cosine similarity (before self-loops and row
+    # normalization, which give each direction of an edge its own weight)
     if save_graphml:
         try:
             g_train = out_dir / f"{view}_train.graphml"
             g_trte  = out_dir / f"{view}_trte_block.graphml"
-            G_tr = csr_to_networkx(A_tr, node_ids=list(map(str, df_tr.index)))
-            save_graph_graphml(G_tr, g_train)
-            G_trte = csr_to_networkx(A_trte, node_ids=(list(map(str, df_tr.index)) + list(map(str, df_te.index))))
-            save_graph_graphml(G_trte, g_trte)
+            tr_ids, te_ids = list(map(str, df_tr.index)), list(map(str, df_te.index))
+            S_tr = build_train_similarity_mogonet(df_tr, radius=radius, params=params)
+            save_graph_graphml(similarity_networkx(S_tr, tr_ids, radius), g_train)
+            S_trte = build_trte_block_similarity_mogonet(df_tr, df_te, radius=radius, params=params)
+            save_graph_graphml(similarity_networkx(S_trte, tr_ids + te_ids, radius), g_trte)
             print(f"[graph] {tag} / {view}: wrote {g_train.name}, {g_trte.name}")
         except Exception as e:
             print(f"[graph] WARN {tag} / {view}: GraphML export failed: {e}")
@@ -516,11 +546,13 @@ if __name__ == "__main__":
     if args.cmd == "bulk-train":
         df = _load_matrix(args.matrix, args.format)
         params = MOGONETGraphParams(edges_per_node=args.edges_per_node)
-        A_tr = build_train_adjacency_mogonet(df, params=params)
+        radius = compute_adaptive_radius_parameter_mogonet(df, params)
+        A_tr = build_train_adjacency_mogonet(df, radius=radius, params=params)
         save_adjacency_npz(A_tr, args.out)
         print(f"TRAIN adjacency saved -> {args.out}")
         if args.out_graphml is not None:
-            G_tr = csr_to_networkx(A_tr, node_ids=list(map(str, df.index)))
+            S_tr = build_train_similarity_mogonet(df, radius=radius, params=params)
+            G_tr = similarity_networkx(S_tr, list(map(str, df.index)), radius)
             save_graph_graphml(G_tr, args.out_graphml)
             print(f"TRAIN NetworkX graph saved -> {args.out_graphml}")
 
@@ -553,13 +585,14 @@ if __name__ == "__main__":
         print(f"TRAIN adjacency saved -> {args.out_train}")
         print(f"TRTE block adjacency saved -> {args.out_trte}")
 
+        tr_ids, te_ids = list(map(str, df_tr.index)), list(map(str, df_te.index))
         if args.out_train_graphml is not None:
-            G_tr = csr_to_networkx(A_tr, node_ids=list(map(str, df_tr.index)))
-            save_graph_graphml(G_tr, args.out_train_graphml)
+            S_tr = build_train_similarity_mogonet(df_tr, radius=radius, params=params)
+            save_graph_graphml(similarity_networkx(S_tr, tr_ids, radius), args.out_train_graphml)
             print(f"TRAIN NetworkX graph saved -> {args.out_train_graphml}")
         if args.out_trte_graphml is not None:
-            G_trte = csr_to_networkx(A_trte, node_ids=(list(map(str, df_tr.index)) + list(map(str, df_te.index))))
-            save_graph_graphml(G_trte, args.out_trte_graphml)
+            S_trte = build_trte_block_similarity_mogonet(df_tr, df_te, radius=radius, params=params)
+            save_graph_graphml(similarity_networkx(S_trte, tr_ids + te_ids, radius), args.out_trte_graphml)
             print(f"TRTE NetworkX graph saved -> {args.out_trte_graphml}")
 
 

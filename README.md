@@ -47,7 +47,7 @@ The pipeline contains seven ordered stages:
 | 2 | `data_extract` | Extract clinical and omics data from configured sources. | Raw or source-aligned TSV, Zarr, and Parquet files |
 | 3 | `data_model` | Harmonize extracted records into a GDC-shaped data model. | Case, sample, demographic, ID-map, and file-node Parquets |
 | 4 | `data_process` | Perform quality control, feature filtering, normalization, and dimensionality reduction. | Analysis-ready feature matrices and preprocessing metadata |
-| 5 | `graph_construct` | Build patient-similarity graphs from processed features. | GraphML files, adjacency data, node features, and graph metadata |
+| 5 | `graph_construct` | Build patient-similarity graphs from processed features. | Per view: `.adj.npz` adjacency matrices (the matrices the GCN uses: self-loops added, rows normalized) and, with `save_graphml: true`, GraphML files with the same edges and the cosine similarity as edge weight |
 | 6 | `graph_ai_model` | Train and evaluate graph neural networks for prediction and survival tasks. | Model checkpoints, predictions, risk scores, and latent representations |
 | 7 | `post_analysis` | Interpret trained models and perform downstream statistical analyses. | Feature rankings, Kaplan–Meier analyses, log-rank results, and figures |
 

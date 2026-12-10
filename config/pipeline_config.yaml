@@ -143,7 +143,9 @@ processor:
 # 10) graph_constructor.py
 patient_similarity_graph:
   edges_per_node: 5  
-  save_graphml: true 
+  save_graphml: true   # also write <view>_train.graphml and <view>_trte_block.graphml: nodes = patient IDs,
+                       # edge weight = cosine similarity (the .adj.npz files hold the row-normalized
+                       # matrices with self-loops that the GCN uses)
 
 # 11) graph_ai_model.py
 model_mogonet:
