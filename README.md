@@ -391,6 +391,21 @@ python -m src.main --call benchmark
 
 Settings are in the `benchmark` block of `config/pipeline_config.yaml` (`n_splits`, `seed`, `sd_ddof`, `models`, `feature_selection`); MOGONET uses the `model_mogonet` hyperparameters. With `feature_selection: in_fold` (default), the processor's feature selection and min-max scaling are refitted on each training fold, so test folds are not used before prediction; this needs the `data_extract` outputs. `feature_selection: precomputed` reuses the `data_process` matrices, which were selected on all patients. Results are written to `data/analysis/benchmark/` (`cv_folds.csv` per fold, `cv_splits.csv` with the fold assignment of every patient, and `cv_summary.csv` / `cv_summary.md` with mean ± SD).
 
+### Figures of the evaluation metrics
+
+`scripts/plot_metrics.py` draws the metrics that `benchmark` and `graph_ai_model` write as tables:
+
+```bash
+python scripts/plot_metrics.py
+```
+
+For each study it writes two figures (PNG and PDF) to `data/analysis/metrics_figures/<portal>/<type>/<study_id>/`:
+
+- `cv_metrics`: mean accuracy, macro F1 and AUC of each model over the test folds, with the SD as whiskers and the value of every fold as a dot (from `cv_folds.csv`).
+- `test_metrics`: accuracy, macro F1 and AUC of the trained model on the held-out test split (from `metrics.json`).
+
+The numbers are those of `cv_summary.csv` and `metrics.json`. A color belongs to a model, whichever models were run. `--benchmark-dir`, `--models-dir`, `--out`, `--sd-ddof` and `--dpi` set the folders, the SD (default `benchmark.sd_ddof`) and the resolution.
+
 ### Cohort table (Table 2)
 
 After `data_process`, `scripts/cohort_table.py` tabulates the modeled patients (`labels_train.csv` +
@@ -553,7 +568,7 @@ Output paths depend on the project configuration, but a complete run typically p
 - Selected feature matrices, labels and the train/test split (`data/gdm/filtered/`).
 - Patient-similarity graphs (`data/gdm/graphs/`).
 - Trained model weights, `meta.json` and `metrics.json` (`data/models/`).
-- Cross-validation results of the `benchmark` step (`data/analysis/benchmark/`).
+- Cross-validation results of the `benchmark` step (`data/analysis/benchmark/`), and figures of the evaluation metrics with `scripts/plot_metrics.py` (`data/analysis/metrics_figures/`).
 - Feature-importance tables, cluster assignments, Kaplan–Meier plots and log-rank results (`data/analysis/`).
 
 Large datasets, credentials, model checkpoints, and generated results should not be committed to Git unless intentionally managed through an appropriate large-file or artifact-storage system.
