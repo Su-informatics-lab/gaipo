@@ -3,9 +3,9 @@ graph_constructor.py — Graph builders for multi-omics pipelines
 
 Scope
 -----
-This module currently implements **patient-similarity graphs for bulk omics** (MOGONET-style).
-It also defines **empty placeholders** for **spatial single-cell** graph construction; only
-the step names are provided for now.
+This module implements **patient-similarity graphs for bulk omics** (MOGONET-style).
+Graphs for spatial omics data are not built by this module; GAIPO's functions for
+clinicospatial data are reported separately.
 
 ───────────────────────────────────────────────────────────────────────────────
 A) Bulk omics (patient-similarity)
@@ -14,7 +14,8 @@ Goal
   Build adjacency matrices over patients using cosine similarity on preprocessed,
   per-modality feature matrices (rows = patients, cols = features). This follows
   the spirit of MOGONET:
-    • Fit selectors/scalers upstream on TRAIN only (done in processor.py)
+    • Features are pre-selected and scaled upstream by processor.py, on all labelled patients
+      before the train/test split (benchmark.py refits both on each training fold)
     • TRAIN graph: edges selected by an adaptive “radius” so each node has about
       `edges_per_node` neighbors (cosine distance thresholding)
     • TRTE block graph: build cross edges (TRAIN↔TEST) using the TRAIN threshold,
@@ -94,9 +95,9 @@ Helpers
   save_graph_graphml(G, out_path)
 
 ───────────────────────────────────────────────────────────────────────────────
-B) Spatial single-cell graphs (placeholders) 
+B) Spatial omics graphs
 ───────────────────────────────────────────────────────────────────────────────
-
+Not built by this module; GAIPO's functions for clinicospatial data are reported separately.
 
 """
 
@@ -597,10 +598,13 @@ if __name__ == "__main__":
 
 
 # ==========================
-# Spatial placeholders (empty)
+# Spatial omics graphs (not built by this module)
 # ==========================
 class SpatialGraphParams:
     pass
 
 def build_spatial_knn_graph(*args, **kwargs):
-    raise NotImplementedError("Spatial graph functions are placeholders and will be implemented later.")
+    raise NotImplementedError(
+        "Spatial graphs are not built by this module. "
+        "GAIPO's functions for clinicospatial data are reported separately."
+    )

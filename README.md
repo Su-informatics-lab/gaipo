@@ -27,8 +27,8 @@ The framework is designed to support:
 - Extraction of clinical and multi-omics data.
 - Harmonization into CCDI/GDC-supported, analysis-ready data models.
 - Modality-specific quality control, feature selection, and scaling.
-- Patient-similarity graph construction (for clincogenomics data).
-- Graph AI models for tumor classification and survival analysis.
+- Patient-similarity graph construction (for clinicogenomic data).
+- Graph AI model implementation (MOGONET) for patient classification, with a cross-validation benchmark.
 - Model interpretation, biomarker prioritization, and post-model survival analysis.
 - Reproducible execution through Docker Compose.
 
@@ -46,9 +46,9 @@ The pipeline contains seven ordered stages:
 | 1 | `data_fetch` | Discover and retrieve cohort-level subject and sample identifiers. | Subject IDs, sample IDs, cohort manifests |
 | 2 | `data_extract` | Extract clinical and omics data from configured sources. | Raw or source-aligned TSV, Zarr, and Parquet files |
 | 3 | `data_model` | Harmonize extracted records into a GDC-shaped data model. | Case, sample, demographic, ID-map, and file-node Parquets |
-| 4 | `data_process` | Perform quality control, feature filtering, normalization, and dimensionality reduction. | Analysis-ready feature matrices and preprocessing metadata |
+| 4 | `data_process` | Align patients, labels and omics; filter and pre-select the features of each modality; min-max scale them; split the patients into training and test sets. | Selected feature matrices (all, train, test), labels, `feature_selection.tsv` and `labels_provenance.tsv` |
 | 5 | `graph_construct` | Build patient-similarity graphs from processed features. | Per view: `.adj.npz` adjacency matrices (the matrices the GCN uses: self-loops added, rows normalized) and, with `save_graphml: true`, GraphML files with the same edges and the cosine similarity as edge weight |
-| 6 | `graph_ai_model` | Train and evaluate graph neural networks for prediction and survival tasks. | Model checkpoints, predictions, risk scores, and latent representations |
+| 6 | `graph_ai_model` | Train MOGONET (a GCN encoder and a classifier per view, VCDN fusion) and evaluate it on the held-out test split. | Model weights (`.pt`), `meta.json` and `metrics.json` (accuracy, macro F1, AUC) |
 | 7 | `post_analysis` | Interpret trained models and perform downstream statistical analyses. | Feature rankings, Kaplan–Meier analyses, log-rank results, and figures |
 
 Each stage consumes the outputs of the preceding stage. Intermediate artifacts are retained so that a stage can be rerun without repeating the entire workflow.
@@ -80,20 +80,26 @@ The framework can integrate clinical variables with one or more genomics modalit
 
 The exact modalities used in a run depend on the cohort configuration and data availability.
 
+This repository holds GAIPO's functions for clinicogenomic data (clinical metadata and bulk omics). GAIPO's functions for clinicospatial data are reported separately.
+
 ### Graph construction
 
-For clincogenomics data, patients are represented as graph nodes, with node features derived from processed clinical or omics measurements. Edges encode patient similarity, such as cosine similarity under a configurable radius or neighborhood rule. To prevent information leakage, graph-construction parameters estimated from the training set should be reused for validation and test data.
+For clinicogenomic data, patients are the graph nodes and their processed clinical or omics features are the node features. Two patients are connected when their cosine distance is at most a cutoff. The cutoff is read from the training patients so that a patient has about `edges_per_node` neighbors on average, itself included (with `edges_per_node: 5`, about four neighbors plus a self-loop). The training graph holds the training patients. In the train–test graph, test patients are connected only to training patients, with the same cutoff.
 
 ### Graph AI and interpretation
 
-GAIPO supports graph neural network architectures such as GCN, GAT, and GIN. The modeling layer can be configured for:
+This repository implements MOGONET for patient classification (in the example: histology for Wilms tumor and grade group for glioma):
 
-- Tumor or histological subtype classification.
-- Time-to-event modeling using a Cox partial-likelihood objective.
-- Multi-task learning across classification and survival endpoints.
-- Modality-specific graph encoders and cross-attention fusion.
+- Each view has a graph convolutional network (GCN) encoder and a classifier. The views are the omics modalities and, when `model_mogonet.clinical_view.enabled` is true, the clinical variables.
+- The clinical view either has its own patient-similarity graph and GCN encoder (`clinical_view.graph: true`) or goes directly to its classifier (`false`).
+- With two or more views, a View Correlation Discovery Network (VCDN) fuses the predictions of the views.
+- Training has two stages: the encoders and classifiers are pretrained, and then trained together with VCDN (`model_mogonet.epochs`, `lr`, `gcn_hidden`, `seed`).
 
-Post-analysis can include feature-attribution summaries, biomarker ranking, latent-space visualization, hierarchical clustering, Kaplan–Meier curves, and log-rank tests.
+The `benchmark` step compares MOGONET with Gaussian Naive Bayes and Random Forest by stratified k-fold cross-validation.
+
+Post-analysis provides ablation-based feature importance per omics modality, hierarchical clustering of the model's latent features, Kaplan–Meier curves, and log-rank tests.
+
+The processed features, graphs and outputs of these steps can also be used to develop new graph AI models. PCGS (see [Citation](#citation)), which combines omics-specific GNN encoders with cross-attention fusion and multi-head task losses, was developed on GAIPO and is reported separately.
 
 ## Getting Started
 
@@ -420,13 +426,13 @@ post_analysis:
     group_col:
       "Wilms Tumor": HISTOLOGY_CLASSIFICATION_IN_PRIMARY_TUMOR
       "Glioma": label                # low- vs high-grade, as modeled
-    subset: {"Glioma": test}         # all (default), train or test
+    subset: {"Glioma": test, "Wilms Tumor": test}   # all (default), train or test; one value or one per cancer type
     time_col: OS_MONTHS
     status_col: OS_STATUS
     title: {"Wilms Tumor": "OS by histology", "Glioma": "OS by Grade Group"}
     style: publication               # default, or publication: figure-panel layout (below)
     legend: below                    # publication: below (default) or inside
-    xlim: [0, 300]                   # optional x-axis range, the same for every KM figure
+    xlim: {"Glioma": [0, 300], "Wilms Tumor": [0, 150]}   # optional x-axis range; one range or one per cancer type
     out_dir: data/analysis/km
 ```
 
@@ -439,7 +445,7 @@ box, with the titles and legend centered on the axes, so KM figures placed side 
 example the grade-group and cluster curves) line up. `legend: below` puts the legend under the
 x-axis label, where it never covers a curve; `legend: inside` puts it inside the axes at the first
 spot clear of every curve and confidence band, or below when there is none. Set `xlim` to give
-the figures the same time axis.
+the figures of a cancer type the same time axis.
 
 ### Hierarchical clustering (`post_analysis.clustering`)
 
@@ -459,7 +465,7 @@ post_analysis:
     n_clusters: 2
     include_clinical: false          # true: also the clinical view
     standardize: false               # true: z-score each latent dimension first
-    cancer_types: ["Glioma"]         # default: every type with a trained model
+    cancer_types: ["Glioma", "Wilms Tumor"]   # default: every type with a trained model
     time_col: OS_MONTHS
     status_col: OS_STATUS
     title: "OS by Hierarchical Clusters"
@@ -541,27 +547,25 @@ The Compose configuration should mount persistent data, output, and model direct
 
 Output paths depend on the project configuration, but a complete run typically produces:
 
-- Cohort manifests and subject/sample mappings.
-- Raw and harmonized clinical tables.
-- Processed modality-specific feature matrices.
-- Saved preprocessing parameters for validation and test data.
-- Patient graphs and graph-construction metadata.
-- Trained model checkpoints and evaluation metrics.
-- Class predictions, survival-risk scores, and learned embeddings.
-- Feature-attribution and biomarker-ranking tables.
-- Kaplan–Meier plots, log-rank test results, and other publication-ready figures.
+- Subject and sample ID lists per cancer type and the ID map (`data/fetch/ccdi_api_request/`, `data/gdm/indexes/`).
+- Clinical tables and omics matrices per study (`data/fetch/cbioportal_api_request/`).
+- Data model tables, the source manifest and the concept annotations (`data/gdm/`).
+- Selected feature matrices, labels and the train/test split (`data/gdm/filtered/`).
+- Patient-similarity graphs (`data/gdm/graphs/`).
+- Trained model weights, `meta.json` and `metrics.json` (`data/models/`).
+- Cross-validation results of the `benchmark` step (`data/analysis/benchmark/`).
+- Feature-importance tables, cluster assignments, Kaplan–Meier plots and log-rank results (`data/analysis/`).
 
 Large datasets, credentials, model checkpoints, and generated results should not be committed to Git unless intentionally managed through an appropriate large-file or artifact-storage system.
 
 ## Reproducibility and Leakage Prevention
 
-For valid evaluation, GAIPO should fit all data-dependent transformations using the training data only. The fitted parameters are then applied unchanged to validation and test sets. This includes:
+What each step fits, and on which patients:
 
-- Missingness and zero-expression filters.
-- Variance and statistical feature-selection thresholds.
-- Scaling and dimensionality-reduction transformations.
-- Graph similarity thresholds or radius parameters.
-- Risk-group thresholds used for survival comparisons.
+- **`data_process`**: the feature filters, the FDR pre-selection, the top-k selection and the min-max scaling are fitted per modality on all labeled patients of the cohort, before the train/test split. The test-split metrics of `graph_ai_model` can therefore be optimistic.
+- **`graph_construct`**: the cosine-distance cutoff is read from the training patients only, and test patients are connected only to training patients, with the same cutoff. As in MOGONET, the test patients are nodes of the train–test graph when they are predicted (their features are used, not their labels).
+- **`benchmark`**: with `feature_selection: in_fold` (default), the feature selection and the min-max scaling are refitted on each training fold, so a test fold is not used before prediction. Use these cross-validation results to report model performance.
+- **`post_analysis`**: hierarchical clustering uses the latent features of the patients selected by `clustering.subset` (default: the test split), without their labels. With two clusters, the cluster with the lower median survival time is named "High-risk".
 
 Record the configuration, software versions, random seeds, cohort manifest, and source-data release used for each experiment.
 
@@ -588,7 +592,7 @@ compare settings on the cross-validation benchmark, not on the held-out test spl
 - **A container cannot read or write data:** check the host-directory mounts and permissions in `docker-compose.yml`.
 - **Data extraction fails:** verify network access, source endpoints, credentials, and cohort availability.
 - **Results differ across runs:** fix random seeds and confirm that the same cohort manifest, configuration, split, and dependency versions were used.
-- **Validation performance is unexpectedly high:** check that preprocessing, graph construction, and risk-group thresholds were learned from the training set only.
+- **Test-split metrics are higher than the cross-validation benchmark:** the features of the trained model are pre-selected and scaled on all labeled patients before the split (see [Reproducibility and Leakage Prevention](#reproducibility-and-leakage-prevention)); report the `benchmark` results.
 
 ## Contributing
 
